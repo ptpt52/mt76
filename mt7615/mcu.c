@@ -2225,18 +2225,23 @@ int mt7615_mcu_get_temperature(struct mt7615_dev *dev, int *temp)
 	struct {
 		u8 action;
 		u8 rsv[3];
+		__le32 data;
 	} req = {};
 	int hdr_len = sizeof(struct mt7615_mcu_rxd);
+	int req_len = offsetof(typeof(req), data);
 	struct sk_buff *skb;
 	int ret;
 
+	/* MT7663 uses an extra word in both the request and the reply. */
+	if (is_mt7663(&dev->mt76)) {
+		req_len = sizeof(req);
+		hdr_len += 4;
+	}
+
 	ret = mt76_mcu_send_and_get_msg(&dev->mt76, MCU_EXT_CMD(THERMAL_CTRL),
-					&req, sizeof(req), true, &skb);
+					&req, req_len, true, &skb);
 	if (ret)
 		return ret;
-
-	if (is_mt7663(&dev->mt76))
-		hdr_len += 4;
 
 	if (skb->len < hdr_len + sizeof(__le32)) {
 		dev_kfree_skb(skb);
