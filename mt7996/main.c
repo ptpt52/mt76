@@ -298,6 +298,12 @@ mt7996_sta_pair_key_idx_set(struct mt7996_dev *dev, struct mt7996_sta *msta,
 	}
 }
 
+static bool mt7996_is_igtk(struct ieee80211_key_conf *key)
+{
+	return key->cipher == WLAN_CIPHER_SUITE_AES_CMAC &&
+	       (key->keyidx == 4 || key->keyidx == 5);
+}
+
 static int
 mt7996_vif_link_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 			struct ieee80211_vif *vif, struct ieee80211_sta *sta,
@@ -310,6 +316,7 @@ mt7996_vif_link_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	struct mt7996_sta *msta = NULL;
 	int idx = key->keyidx;
 	u8 *wcid_keyidx;
+	bool is_igtk = mt7996_is_igtk(key);
 	bool is_bigtk, pairwise;
 	int err;
 
@@ -328,31 +335,33 @@ mt7996_vif_link_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	} else {
 		mt7996_vif_link_cipher_update(hw, cmd, vif, link_conf, link_id,
 					      link, key);
-		/* the link add or reuse installs a key that comes first */
-		if (!mt7996_vif_link_phy(link))
-			return 0;
-
 		msta_link = &link->msta_link;
+		/* Link setup can defer the GTK. IGTK needs an installed key. */
+		if (!mt7996_vif_link_phy(link)) {
+			if (idx < 4)
+				msta_link->bip_valid = false;
+			if (cmd == SET_KEY && is_igtk)
+				return -EOPNOTSUPP;
+			return 0;
+		}
 	}
 	wcid_keyidx = &msta_link->wcid.hw_key_idx;
 
-	is_bigtk = key->keyidx == 6 || key->keyidx == 7;
-	switch (key->cipher) {
-	case WLAN_CIPHER_SUITE_AES_CMAC:
-	case WLAN_CIPHER_SUITE_BIP_CMAC_256:
-	case WLAN_CIPHER_SUITE_BIP_GMAC_128:
-	case WLAN_CIPHER_SUITE_BIP_GMAC_256:
-		if (is_bigtk) {
-			wcid_keyidx = &msta_link->wcid.hw_key_idx2;
-			key->flags |= IEEE80211_KEY_FLAG_GENERATE_MMIE;
-		}
-		break;
-	default:
-		break;
-	}
+	is_bigtk = idx == 6 || idx == 7;
+	if (is_igtk && cmd == SET_KEY && !msta_link->bip_valid)
+		return -EOPNOTSUPP;
+
+	if (is_igtk || is_bigtk)
+		key->flags |= IEEE80211_KEY_FLAG_GENERATE_MMIE;
+	if (is_bigtk)
+		wcid_keyidx = &msta_link->wcid.hw_key_idx2;
+
+	/* Do not reuse a removed or replaced data key in a BIP batch. */
+	if (idx < 4 && (cmd == SET_KEY || idx == msta_link->bip.keyidx))
+		msta_link->bip_valid = false;
 
 	pairwise = msta && (key->flags & IEEE80211_KEY_FLAG_PAIRWISE);
-	if (cmd != SET_KEY && idx == *wcid_keyidx)
+	if (cmd != SET_KEY && !is_igtk && idx == *wcid_keyidx)
 		*wcid_keyidx = -1;
 	if (cmd != SET_KEY && pairwise)
 		mt7996_sta_pair_key_idx_set(dev, msta, cmd, idx);
@@ -363,13 +372,21 @@ mt7996_vif_link_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 
 	mt76_wcid_key_link_setup(&msta_link->wcid, key);
 
-	err = mt7996_mcu_add_key(&dev->mt76, link, key,
+	err = mt7996_mcu_add_key(&dev->mt76, link,
+				 msta_link->bip_valid ? &msta_link->bip : NULL, key,
 				 MCU_WMWA_UNI_CMD(STA_REC_UPDATE),
 				 &msta_link->wcid, cmd);
-	if (!err && cmd == SET_KEY) {
+	/* IGTK shares the WCID. Keep the data and BIGTK indices intact. */
+	if (!err && cmd == SET_KEY && !is_igtk) {
 		*wcid_keyidx = idx;
 		if (pairwise)
 			mt7996_sta_pair_key_idx_set(dev, msta, cmd, idx);
+		if (key->cipher == WLAN_CIPHER_SUITE_CCMP) {
+			memcpy(msta_link->bip.key, key->key,
+			       sizeof(msta_link->bip.key));
+			msta_link->bip.keyidx = idx;
+			msta_link->bip_valid = true;
+		}
 	}
 
 	/* remove and add beacon in order to enable beacon protection */
@@ -390,8 +407,11 @@ mt7996_set_hw_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 
 	/* the link add installs a key that comes before its link */
 	link = mt7996_vif_link(mt7996_hw_dev(hw), vif, link_id);
-	if (!link)
+	if (!link) {
+		if (cmd == SET_KEY && mt7996_is_igtk(key))
+			return -EOPNOTSUPP;
 		return 0;
+	}
 
 	return mt7996_vif_link_set_key(hw, cmd, vif, sta, link_id, link, key);
 }
@@ -401,6 +421,8 @@ struct mt7996_key_iter_data {
 	unsigned int link_id;
 	struct mt7996_vif_link *link;
 	struct ieee80211_sta *sta;
+	bool has_igtk;
+	bool igtk_only;
 };
 
 static void
@@ -417,10 +439,30 @@ mt7996_key_iter(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 	if (key->link_id >= 0 && key->link_id != it->link_id)
 		return;
 
+	if (mt7996_is_igtk(key)) {
+		it->has_igtk = true;
+		if (!it->igtk_only)
+			return;
+	} else if (it->igtk_only) {
+		return;
+	}
+
 	err = mt7996_vif_link_set_key(hw, it->cmd, vif, sta, it->link_id,
 				      it->link, key);
 	WARN(err, "key %d not installed on link %u: %d\n", key->keyidx,
 	     it->link_id, err);
+}
+
+static void
+mt7996_replay_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
+		    struct mt7996_key_iter_data *it)
+{
+	/* A rekey may put the new CCMP key after its IGTK in the list. */
+	ieee80211_iter_keys(hw, vif, mt7996_key_iter, it);
+	if (it->has_igtk) {
+		it->igtk_only = true;
+		ieee80211_iter_keys(hw, vif, mt7996_key_iter, it);
+	}
 }
 
 static void
@@ -433,7 +475,7 @@ mt7996_vif_link_keys_set(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 		.link = link,
 	};
 
-	ieee80211_iter_keys(hw, vif, mt7996_key_iter, &it);
+	mt7996_replay_keys(hw, vif, &it);
 }
 
 static bool
@@ -642,6 +684,7 @@ int mt7996_vif_link_add(struct mt76_phy *mphy, struct ieee80211_vif *vif,
 	msta_link->wcid.tx_info |= MT_WCID_TX_INFO_SET;
 	mt76_wcid_init(&msta_link->wcid, band_idx);
 	mt76_wcid_rx_group_pn_set(&msta_link->wcid, vif, &mlink->rx_group_pn);
+	msta_link->bip_valid = false;
 
 	if (vif->type != NL80211_IFTYPE_AP &&
 	    (!mlink->omac_idx || mlink->omac_idx > 3))
@@ -1169,6 +1212,9 @@ static int mt7996_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
 	case WLAN_CIPHER_SUITE_SMS4:
 		break;
 	case WLAN_CIPHER_SUITE_AES_CMAC:
+		if (key->keyidx == 4 || key->keyidx == 5)
+			break;
+		fallthrough;
 	case WLAN_CIPHER_SUITE_BIP_CMAC_256:
 	case WLAN_CIPHER_SUITE_BIP_GMAC_128:
 	case WLAN_CIPHER_SUITE_BIP_GMAC_256:
@@ -1918,6 +1964,7 @@ mt7996_mac_sta_init_link(struct mt7996_dev *dev,
 
 	rcu_assign_pointer(dev->mt76.wcid[idx], &msta_link->wcid);
 	mt76_wcid_init(&msta_link->wcid, phy->mt76->band_idx);
+	msta_link->bip_valid = false;
 	mt7996_mac_sta_ps_update(dev, msta);
 
 	return 0;
@@ -2814,7 +2861,7 @@ mt7996_mac_sta_links_set_keys(struct mt7996_dev *dev,
 		if (!it.link)
 			continue;
 
-		ieee80211_iter_keys(mt76_hw(dev), vif, mt7996_key_iter, &it);
+		mt7996_replay_keys(mt76_hw(dev), vif, &it);
 	}
 }
 
@@ -3024,8 +3071,10 @@ mt7996_mac_sta_links_reset(struct mt7996_dev *dev, struct ieee80211_vif *vif,
 
 		msta_link->wcid.tx_info &= ~MT_WCID_TX_INFO_SET;
 		/* the firmware entry of a pair member keeps its key */
-		if (!mt7996_sta_pair_link(msta, link_id))
+		if (!mt7996_sta_pair_link(msta, link_id)) {
 			msta_link->wcid.hw_key_idx = -1;
+			msta_link->bip_valid = false;
+		}
 	}
 }
 
