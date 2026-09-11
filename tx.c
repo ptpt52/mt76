@@ -163,6 +163,7 @@ mt76_tx_status_skb_add(struct mt76_dev *dev, struct mt76_wcid *wcid,
 
 	spin_lock_bh(&dev->status_lock);
 
+	/* Cleanup may have unpublished this WCID while we waited for the lock. */
 	if (rcu_access_pointer(dev->wcid[wcid->idx]) != wcid) {
 		pid = MT_PACKET_ID_NO_ACK;
 		goto out;
@@ -1259,16 +1260,16 @@ mt76_rx_token_release(struct mt76_dev *dev, int token)
 EXPORT_SYMBOL_GPL(mt76_rx_token_release);
 
 struct mt76_txwi_cache *
-mt76_rx_token_release_addr(struct mt76_dev *dev, int token, u32 addr)
+mt76_rx_token_release_addr(struct mt76_dev *dev, int token, dma_addr_t addr)
 {
 	struct mt76_txwi_cache *t;
 	int id;
 
 	spin_lock_bh(&dev->rx_token_lock);
 	t = idr_find(&dev->rx_token, token);
-	if (!t || lower_32_bits(t->dma_addr) != addr) {
+	if (!t || t->dma_addr != addr) {
 		idr_for_each_entry(&dev->rx_token, t, id)
-			if (lower_32_bits(t->dma_addr) == addr)
+			if (t->dma_addr == addr)
 				break;
 		token = id;
 	}

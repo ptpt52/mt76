@@ -519,10 +519,10 @@ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
 		goto done;
 
 	ctrl = le32_to_cpu(READ_ONCE(desc->ctrl));
-	if (len) {
+	if (len)
 		*len = FIELD_GET(MT_DMA_CTL_SD_LEN0, ctrl);
+	if (more)
 		*more = !(ctrl & MT_DMA_CTL_LAST_SEC0);
-	}
 
 	desc_info = le32_to_cpu(desc->info);
 	if (info)
@@ -533,9 +533,12 @@ mt76_dma_get_buf(struct mt76_dev *dev, struct mt76_queue *q, int idx,
 
 	if (mt76_queue_is_wed_rx(q)) {
 		u32 token = FIELD_GET(MT_DMA_CTL_TOKEN, buf1);
-		u32 addr = le32_to_cpu(desc->buf0);
+		dma_addr_t addr = le32_to_cpu(READ_ONCE(desc->buf0));
 		struct mt76_txwi_cache *t;
 
+#ifdef CONFIG_ARCH_DMA_ADDR_T_64BIT
+		addr |= (dma_addr_t)FIELD_GET(MT_DMA_CTL_SDP0_H, buf1) << 32;
+#endif
 		t = mt76_rx_token_release_addr(dev, token, addr);
 		if (!t)
 			return NULL;
@@ -702,8 +705,12 @@ mt76_dma_tx_queue_skb(struct mt76_phy *phy, struct mt76_queue *q,
 	txwi = mt76_get_txwi_ptr(dev, t);
 
 	skb->prev = skb->next = NULL;
-	if (dev->drv->drv_flags & MT_DRV_TX_ALIGNED4_SKBS)
-		mt76_insert_hdr_pad(skb);
+	if (dev->drv->drv_flags & MT_DRV_TX_ALIGNED4_SKBS) {
+		ret = mt76_insert_hdr_pad(skb);
+		if (ret)
+			goto free;
+	}
+	ret = -ENOMEM;
 
 	if (mt76_npu_device_active(dev) &&
 	    skb->len > FIELD_MAX(NPU_TX_DMA_DESC_LEN_MASK)) {

@@ -1615,25 +1615,23 @@ static inline void *mt76_skb_get_hdr(struct sk_buff *skb)
 	return data;
 }
 
-static inline void mt76_insert_hdr_pad(struct sk_buff *skb)
+static inline int mt76_insert_hdr_pad(struct sk_buff *skb)
 {
 	int len = ieee80211_get_hdrlen_from_skb(skb);
 
 	if (len % 4 == 0)
-		return;
+		return 0;
 
-	if (unlikely(skb_headroom(skb) < 2)) {
-		if (pskb_expand_head(skb, 2, 0, GFP_ATOMIC)) {
-			pr_err("mt76: failed to expand headroom for padding\n");
-			return;
-		}
-	}
+	if (skb_cow_head(skb, 2))
+		return -ENOMEM;
 
 	skb_push(skb, 2);
 	memmove(skb->data, skb->data + 2, len);
 
 	skb->data[len] = 0;
 	skb->data[len + 1] = 0;
+
+	return 0;
 }
 
 static inline bool mt76_is_skb_pktid(u8 pktid)
@@ -2291,7 +2289,7 @@ int mt76_token_consume(struct mt76_dev *dev, struct mt76_txwi_cache **ptxwi);
 void __mt76_set_tx_blocked(struct mt76_dev *dev, bool blocked);
 struct mt76_txwi_cache *mt76_rx_token_release(struct mt76_dev *dev, int token);
 struct mt76_txwi_cache *
-mt76_rx_token_release_addr(struct mt76_dev *dev, int token, u32 addr);
+mt76_rx_token_release_addr(struct mt76_dev *dev, int token, dma_addr_t addr);
 int mt76_rx_token_consume(struct mt76_dev *dev, void *ptr,
 			  struct mt76_txwi_cache *r, dma_addr_t phys);
 int mt76_create_page_pool(struct mt76_dev *dev, struct mt76_queue *q);
