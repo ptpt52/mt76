@@ -374,6 +374,7 @@ struct mt792x_phy {
 	int roc_expiry_token; /* mac80211 ROC token still owed its expiry, or -1 */
 	u8 roc_bss_idx;
 	bool roc_is_mlo;
+	bool roc_mgd_tx; /* mt7925: JOIN grant owned by mgd_prepare_tx */
 };
 
 struct mt792x_irq_map {

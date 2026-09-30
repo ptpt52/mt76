@@ -788,6 +788,21 @@ static int mt7925_abort_roc(struct mt792x_phy *phy,
 	return err;
 }
 
+static void mt7925_abort_mgd_roc(struct mt792x_bss_conf *mconf)
+{
+	struct mt792x_phy *phy = mconf->vif->phy;
+
+	lockdep_assert_held(&phy->dev->mt76.mutex);
+
+	if (!phy->roc_mgd_tx || phy->roc_token_id != mconf->vif->roc_token ||
+	    phy->roc_bss_idx != mconf->mt76.idx)
+		return;
+
+	phy->roc_mgd_tx = false;
+	if (mt7925_roc_stop(phy, NULL))
+		mt7925_mcu_abort_roc(phy, mconf->mt76.idx, phy->roc_token_id);
+}
+
 /* Callers hold the mutex that mt7925_roc_work() takes, so no cancel_work_sync() */
 static void mt7925_roc_stale_reclaim(struct mt792x_phy *phy)
 {
@@ -882,6 +897,7 @@ static int mt7925_set_roc(struct mt792x_phy *phy,
 	/* plain ROC, see mt7925_set_mlo_roc() */
 	phy->roc_is_mlo = false;
 	phy->roc_grant = false;
+	phy->roc_mgd_tx = false;
 	phy->roc_expiry_token = -1;
 	phy->roc_notify = type == MT7925_ROC_REQ_ROC;
 	spin_unlock_bh(&phy->roc_lock);
@@ -921,6 +937,7 @@ static int mt7925_set_mlo_roc(struct mt792x_phy *phy,
 	phy->roc_bss_idx = mconf->mt76.idx;
 	phy->roc_is_mlo = true;
 	phy->roc_grant = false;
+	phy->roc_mgd_tx = false;
 	phy->roc_expiry_token = -1;
 	phy->roc_notify = false;
 	spin_unlock_bh(&phy->roc_lock);
@@ -1678,6 +1695,7 @@ static void mt7925_mac_link_sta_assoc(struct mt76_dev *mdev,
 		struct mt792x_bss_conf *mconf;
 
 		mconf = mt792x_link_conf_to_mconf(link_conf);
+		mt7925_abort_mgd_roc(mconf);
 		mt7925_mcu_add_bss_info(&dev->phy, mconf->mt76.ctx,
 					link_conf, link_sta, true);
 	}
@@ -2196,14 +2214,7 @@ int mt7925_mac_sta_event(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 			 struct ieee80211_sta *sta, enum mt76_sta_event ev)
 {
 	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
-	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
 	struct ieee80211_link_sta *link_sta = &sta->deflink;
-
-	if (mvif->roc_join_held && !sta->tdls &&
-	    (ev == MT76_STA_EVENT_AUTHORIZE || ev == MT76_STA_EVENT_DISASSOC)) {
-		mvif->roc_join_held = false;
-		mt7925_abort_roc(mvif->phy, &mvif->bss_conf, false);
-	}
 
 	switch (ev) {
 	case MT76_STA_EVENT_ASSOC:
@@ -2284,7 +2295,6 @@ void mt7925_mac_sta_remove(struct mt76_dev *mdev, struct ieee80211_vif *vif,
 
 	if (vif->type == NL80211_IFTYPE_STATION) {
 		mvif->wep_sta = NULL;
-		mvif->roc_join_held = false;
 		ewma_rssi_init(&mvif->bss_conf.rssi);
 	}
 
@@ -3033,9 +3043,10 @@ static void mt7925_mgd_prepare_tx(struct ieee80211_hw *hw,
 	mconf = mt792x_vif_to_link(mvif, info->link_id);
 
 	/* an inactive MLO link may have no chanctx */
-	if (mconf->mt76.ctx)
-		mt7925_set_roc(mvif->phy, mconf, mconf->mt76.ctx->def.chan,
-			       duration, MT7925_ROC_REQ_JOIN);
+	if (mconf->mt76.ctx &&
+	    !mt7925_set_roc(mvif->phy, mconf, mconf->mt76.ctx->def.chan,
+			    duration, MT7925_ROC_REQ_JOIN))
+		mvif->phy->roc_mgd_tx = true;
 
 	mt792x_mutex_release(dev);
 }
@@ -3051,27 +3062,10 @@ static void mt7925_mgd_complete_tx(struct ieee80211_hw *hw,
 	if (info->was_assoc)
 		return;
 
-	/* Keep the join ROC until the station is authorized, so that it
-	 * covers the 4-way handshake. mt7925_mac_sta_event() releases it.
-	 * On MLD it is released here, mt7925_mac_set_links() requests the
-	 * MLO ROC at authorization.
-	 */
-	if (vif->type == NL80211_IFTYPE_STATION && !ieee80211_vif_is_mld(vif) &&
-	    info->success &&
-	    (info->subtype == IEEE80211_STYPE_ASSOC_REQ ||
-	     info->subtype == IEEE80211_STYPE_REASSOC_REQ)) {
-		mvif->roc_join_held = true;
-		return;
-	}
-
-	/* abort on the link the ROC was started on; mt792x_vif_to_link needs
-	 * the mt76 mutex, drop it before mt7925_abort_roc re-takes it
-	 */
 	mt792x_mutex_acquire(dev);
 	mconf = mt792x_vif_to_link(mvif, info->link_id);
+	mt7925_abort_mgd_roc(mconf);
 	mt792x_mutex_release(dev);
-
-	mt7925_abort_roc(mvif->phy, mconf, false);
 }
 
 static void mt7925_vif_cfg_changed(struct ieee80211_hw *hw,
