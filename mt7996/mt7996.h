@@ -401,6 +401,8 @@ struct mt7996_sta {
 	u16 fw_mld_idx;
 	u16 tx_released_links;
 	u8 eml_bands;
+	bool npu_offload; /* Peer is eligible independently of key updates. */
+	bool npu_key_blocked;
 
 	unsigned long flags;
 	unsigned long wcid_flags;
@@ -557,6 +559,9 @@ struct mt7996_vif {
 	struct hrtimer reconf_timer;
 	struct hrtimer reconf_start_timer;
 	struct mt7996_dev *reconf_dev;
+
+	/* Unsupported default data keys require software TX until VIF recreation. */
+	bool npu_key_blocked;
 };
 
 /* crash-dump */
@@ -710,7 +715,7 @@ struct mt7996_dev {
 
 	struct work_struct rc_work;
 	struct work_struct dump_work;
-	struct work_struct reset_work;
+	struct delayed_work reset_work;
 	struct work_struct reconf_work;
 	struct work_struct attlm_work;
 	struct work_struct cntdwn_work;

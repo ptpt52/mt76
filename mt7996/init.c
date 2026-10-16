@@ -1351,7 +1351,7 @@ int mt7996_global_wcid_init(struct mt7996_dev *dev)
 static void mt7996_stop_hardware(struct mt7996_dev *dev)
 {
 	cancel_work_sync(&dev->dump_work);
-	cancel_work_sync(&dev->reset_work);
+	cancel_delayed_work_sync(&dev->reset_work);
 	mt7996_dma_rx_napi_disable(dev);
 	mt7996_mcu_exit(dev);
 	cancel_work_sync(&dev->reconf_work);
@@ -1881,7 +1881,7 @@ int mt7996_register_device(struct mt7996_dev *dev)
 	INIT_LIST_HEAD(&dev->twt_list);
 
 	init_waitqueue_head(&dev->reset_wait);
-	INIT_WORK(&dev->reset_work, mt7996_mac_reset_work);
+	INIT_DELAYED_WORK(&dev->reset_work, mt7996_mac_reset_work);
 	INIT_WORK(&dev->dump_work, mt7996_mac_dump_work);
 	INIT_WORK(&dev->reconf_work, mt7996_mcu_mld_reconf_work);
 	INIT_WORK(&dev->attlm_work, mt7996_mcu_mld_attlm_work);
@@ -1951,7 +1951,7 @@ int mt7996_register_device(struct mt7996_dev *dev)
 unregister:
 	mt7996_set_hw_init_done(dev, false);
 	cancel_work_sync(&dev->dump_work);
-	cancel_work_sync(&dev->reset_work);
+	cancel_delayed_work_sync(&dev->reset_work);
 	mt7996_for_each_phy(dev, phy)
 		mt7996_unregister_thermal(phy);
 	mt76_unregister_device(&dev->mt76);
@@ -1966,7 +1966,7 @@ void mt7996_unregister_device(struct mt7996_dev *dev)
 	mt7996_set_hw_init_done(dev, false);
 	cancel_work_sync(&dev->dump_work);
 	cancel_work_sync(&dev->wed_rro.work);
-	cancel_work_sync(&dev->reset_work);
+	disable_delayed_work_sync(&dev->reset_work);
 	cancel_work_sync(&dev->rc_work);
 	mt7996_unregister_phy(mt7996_phy3(dev));
 	mt7996_unregister_phy(mt7996_phy2(dev));
