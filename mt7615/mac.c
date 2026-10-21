@@ -1616,7 +1616,10 @@ mt7615_mac_rx_shifted_event(struct mt7615_dev *dev, __le32 *rxd, int len)
 	    test_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state))
 		return false;
 
-	return len >= 8 && !rxd[0] &&
+	if (len < (int)(sizeof(*rxd) + sizeof(struct mt7615_mcu_rxd)))
+		return false;
+
+	return !rxd[0] &&
 	       le32_get_bits(rxd[1], MT_RXD0_PKT_TYPE) == PKT_TYPE_RX_EVENT &&
 	       le32_get_bits(rxd[1], MT_RXD0_LENGTH) == len - 4;
 }
