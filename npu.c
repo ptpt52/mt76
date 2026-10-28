@@ -43,8 +43,11 @@ int mt76_npu_fill_rx_queue(struct mt76_dev *dev, struct mt76_queue *q)
 		nframes++;
 	}
 
-	wmb();
-	Q_WRITE(q, dma_idx, q->tail);
+	/* A partial refill must leave the unfilled slots with the host. */
+	if (nframes) {
+		wmb();
+		Q_WRITE(q, dma_idx, (q->head + 1) % q->ndesc);
+	}
 
 	spin_unlock_bh(&q->lock);
 
