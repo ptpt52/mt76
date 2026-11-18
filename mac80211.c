@@ -698,6 +698,7 @@ int mt76_create_page_pool(struct mt76_dev *dev, struct mt76_queue *q)
 	case MT_RXQ_BAND2:
 	case MT_RXQ_NPU0:
 	case MT_RXQ_NPU1:
+	case MT_RXQ_WED_RX_DATA:
 		pp_params.pool_size = 256;
 		break;
 	default:
@@ -793,6 +794,7 @@ mt76_alloc_device(struct device *pdev, unsigned int size,
 	INIT_LIST_HEAD(&dev->txwi_cache);
 	INIT_LIST_HEAD(&dev->rxwi_cache);
 	dev->token_size = dev->drv->token_size;
+	dev->token_size_limit = dev->token_size;
 	spin_lock_init(&dev->scan_lock);
 
 	for (i = 0; i < ARRAY_SIZE(dev->q_rx); i++)
