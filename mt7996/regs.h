@@ -611,6 +611,7 @@ enum offs_rev {
 
 #define MT_INT_BAND1_RX_DONE			(MT_INT_RX(MT_RXQ_BAND1) |	\
 						 MT_INT_RX(MT_RXQ_BAND1_WA) |	\
+						 MT_INT_RX(MT_RXQ_TXFREE_BAND1) |	\
 						 MT_INT_RX(MT_RXQ_MAIN_WA) |	\
 						 MT_INT_RX(MT_RXQ_TXFREE_BAND0))
 
