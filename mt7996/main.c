@@ -3424,12 +3424,17 @@ mt7996_net_fill_forward_path(struct ieee80211_hw *hw,
 	struct mt7996_vif_link *link;
 	struct mtk_wed_device *wed;
 
+	/* Pair with publishing the retired station links at full-reset exit. */
+	if (smp_load_acquire(&dev->recovery.flow_blocked))
+		return -ENODEV;
+
 	link = mt7996_vif_link(dev, vif, msta->deflink_id);
 	if (!link)
 		return -EIO;
 
 	msta_link = mt7996_sta_link(msta, msta->deflink_id);
-	if (!msta_link)
+	if (!msta_link || (mt76_wed_is_v3_1(&dev->mt76.mmio.wed) &&
+			   !READ_ONCE(msta_link->connected)))
 		return -EIO;
 
 	if (!msta_link->wcid.sta ||

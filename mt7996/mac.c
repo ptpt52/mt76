@@ -4,7 +4,9 @@
  */
 
 #include <linux/etherdevice.h>
+#include <linux/rtnetlink.h>
 #include <linux/timekeeping.h>
+#include <net/netfilter/nf_flow_table.h>
 #include "coredump.h"
 #include "mt7996.h"
 #include "../dma.h"
@@ -2620,6 +2622,108 @@ static bool mt7996_mac_stop_npu(struct mt7996_dev *dev)
 	return false;
 }
 
+#if defined(CONFIG_NET_MEDIATEK_SOC_WED) && defined(mtk_wed_device_rro_3_1_rx_ring_setup)
+#if IS_ENABLED(CONFIG_NF_FLOW_TABLE)
+static bool
+mt7996_wed_flow_netdev(struct wiphy *wiphy, struct net_device *netdev)
+{
+	struct net_device *lower;
+
+	for_each_netdev(wiphy_net(wiphy), lower) {
+		if (!lower->ieee80211_ptr ||
+		    lower->ieee80211_ptr->wiphy != wiphy)
+			continue;
+
+		if (lower == netdev ||
+		    netdev_has_upper_dev_all_rcu(lower, netdev))
+			return true;
+	}
+
+	return false;
+}
+#endif
+
+static void
+mt7996_wed_flow_cleanup(struct mt7996_dev *dev)
+{
+#if IS_ENABLED(CONFIG_NF_FLOW_TABLE)
+	struct wiphy *wiphy = mt76_hw(dev)->wiphy;
+	void (*cleanup)(struct net_device *netdev);
+	struct net_device *netdev;
+	struct net *net;
+	int pass;
+
+	/* Optional: WED must also work without a loaded NF flowtable module. */
+	cleanup = symbol_get(nf_flow_table_cleanup);
+	if (!cleanup)
+		return;
+
+	rtnl_lock();
+	/*
+	 * FE recovery holds hw_lock while waiting for WLAN. Its own PPE reset
+	 * must not wait for an NF flow destroy taking that same lock.
+	 */
+	if (test_bit(MT76_STATE_WED_RESET, &dev->mphy.state))
+		goto out;
+
+	net = wiphy_net(wiphy);
+	/*
+	 * GC skips pending offload work. Drain it first, then run GC again to
+	 * destroy templates whose add completed during the first cleanup.
+	 */
+	for (pass = 0; pass < 2; pass++) {
+		for_each_netdev(net, netdev) {
+			bool match;
+
+			rcu_read_lock();
+			match = mt7996_wed_flow_netdev(wiphy, netdev);
+			rcu_read_unlock();
+			if (match)
+				cleanup(netdev);
+		}
+	}
+out:
+	rtnl_unlock();
+	symbol_put(nf_flow_table_cleanup);
+#endif
+}
+
+static void
+mt7996_wed_reset_flows(struct mt7996_dev *dev)
+{
+	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
+	struct mtk_wed_device *wed_hif2 = &dev->mt76.mmio.wed_hif2;
+	int i;
+
+	if (!mtk_wed_device_active(wed) || !mt76_wed_is_v3_1(wed) ||
+	    test_bit(MT76_STATE_WED_RESET, &dev->mphy.state))
+		return;
+
+	/* Block WINFO extraction before station WCIDs or BSS IDs can be reused. */
+	smp_store_release(&dev->recovery.flow_blocked, true);
+	synchronize_net();
+	mt7996_wed_flow_cleanup(dev);
+
+	/* NATflow can have PPE entries even without an NF flow table. */
+	rcu_read_lock();
+	for (i = 0; i < mt7996_wtbl_sta_limit(dev); i++) {
+		struct mt76_wcid *wcid = mt76_wcid_ptr(dev, i);
+
+		if (!wcid_to_sta(wcid))
+			continue;
+
+		mtk_wed_device_flow_flush(wed, wcid->idx, NULL, NULL);
+		if (mtk_wed_device_active(wed_hif2))
+			mtk_wed_device_flow_flush(wed_hif2, wcid->idx, NULL, NULL);
+	}
+	rcu_read_unlock();
+}
+#else
+static inline void mt7996_wed_reset_flows(struct mt7996_dev *dev)
+{
+}
+#endif
+
 static bool
 mt7996_mac_full_reset(struct mt7996_dev *dev)
 {
@@ -2635,6 +2739,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 	set_bit(MT76_MCU_RESET, &dev->mphy.state);
 	wake_up(&dev->mt76.mcu.wait);
 	ieee80211_stop_queues(hw);
+
+	mt7996_wed_reset_flows(dev);
 
 	cancel_work_sync(&dev->wed_rro.work);
 	mt7996_for_each_phy(dev, phy)
@@ -2714,6 +2820,8 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 		dev_err(dev->mt76.dev, "NPU full reset init failed: %d\n", err);
 
 	mt7996_global_wcid_init(dev);
+	/* Publish removal of the old station and BSS mappings. */
+	smp_store_release(&dev->recovery.flow_blocked, false);
 	dev->recovery.hw_full_reset = false;
 
 	mutex_unlock(&dev->mt76.mutex);
