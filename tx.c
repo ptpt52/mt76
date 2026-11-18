@@ -1047,7 +1047,8 @@ int mt76_token_consume(struct mt76_dev *dev, struct mt76_txwi_cache **ptxwi)
 
 #ifdef CONFIG_NET_MEDIATEK_SOC_WED
 	if (mtk_wed_device_active(&dev->mmio.wed) &&
-	    token >= dev->mmio.wed.wlan.token_start)
+	    token >= dev->mmio.wed.wlan.token_start &&
+	    token < dev->mmio.wed.wlan.token_start + dev->mmio.wed.wlan.nbuf)
 		dev->wed_token_count++;
 #endif
 
@@ -1098,6 +1099,7 @@ mt76_token_release(struct mt76_dev *dev, int token, bool *wake)
 #ifdef CONFIG_NET_MEDIATEK_SOC_WED
 		if (mtk_wed_device_active(&dev->mmio.wed) &&
 		    token >= dev->mmio.wed.wlan.token_start &&
+		    token < dev->mmio.wed.wlan.token_start + dev->mmio.wed.wlan.nbuf &&
 		    --dev->wed_token_count == 0)
 			wake_up(&dev->tx_wait);
 #endif
