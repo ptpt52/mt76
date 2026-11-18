@@ -1353,6 +1353,7 @@ static void mt7996_stop_hardware(struct mt7996_dev *dev)
 {
 	cancel_work_sync(&dev->dump_work);
 	cancel_delayed_work_sync(&dev->reset_work);
+	mt7996_wed_stop(dev);
 	mt7996_dma_rx_napi_disable(dev);
 	mt7996_mcu_exit(dev);
 	cancel_work_sync(&dev->reconf_work);
