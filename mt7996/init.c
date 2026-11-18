@@ -717,7 +717,8 @@ static int mt7996_register_phy(struct mt7996_dev *dev, enum mt76_band_id band)
 		return 0;
 
 	if (dev->hif2 &&
-	    ((is_mt7992(&dev->mt76) && band == MT_BAND1) ||
+	    (((is_mt7992(&dev->mt76) || is_mt7990(&dev->mt76)) &&
+	      band == MT_BAND1) ||
 	     (is_mt7996(&dev->mt76) && band == MT_BAND2 &&
 	      !mt76_npu_device_active(&dev->mt76)))) {
 		hif1_ofs = MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0);
