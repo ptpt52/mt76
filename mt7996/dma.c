@@ -821,15 +821,15 @@ int mt7996_dma_init(struct mt7996_dev *dev)
 	}
 
 	if (!mt7996_has_wa(dev) && dev->hif2) {
-		if (mtk_wed_device_active(wed)) {
+		if (mtk_wed_device_active(wed_hif2)) {
 			dev->mt76.q_rx[MT_RXQ_TXFREE_BAND1].flags = MT_WED_Q_TXFREE;
-			dev->mt76.q_rx[MT_RXQ_TXFREE_BAND1].wed = wed;
+			dev->mt76.q_rx[MT_RXQ_TXFREE_BAND1].wed = wed_hif2;
 		}
 		ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_TXFREE_BAND1],
 				       MT_RXQ_ID(MT_RXQ_TXFREE_BAND1),
 				       MT7996_RX_MCU_RING_SIZE,
 				       MT7996_RX_BUF_SIZE,
-				       MT_RXQ_RING_BASE(MT_RXQ_TXFREE_BAND1));
+				       MT_RXQ_RING_BASE(MT_RXQ_TXFREE_BAND1) + hif1_ofs);
 		if (ret)
 			return ret;
 	}
