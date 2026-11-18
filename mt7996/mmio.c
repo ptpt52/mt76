@@ -770,6 +770,8 @@ void mt7996_dual_hif_set_irq_mask(struct mt7996_dev *dev, bool write_reg,
 			if (mtk_wed_device_active(&mdev->mmio.wed_hif2)) {
 				mtk_wed_device_irq_set_mask(&mdev->mmio.wed_hif2,
 							    mdev->mmio.irqmask);
+			} else {
+				mt76_wr(dev, MT_INT1_MASK_CSR, mdev->mmio.irqmask);
 			}
 		} else {
 			mt76_wr(dev, MT_INT_MASK_CSR, mdev->mmio.irqmask);
@@ -817,12 +819,20 @@ static void mt7996_irq_tasklet(struct tasklet_struct *t)
 
 		if (intr1 & MT_INT_RX_TXFREE_BAND1_EXT)
 			napi_schedule(&dev->mt76.napi[MT_RXQ_BAND1_WA]);
+	} else if (dev->hif2 && mtk_wed_device_active(wed)) {
+		mt76_wr(dev, MT_INT1_MASK_CSR, 0);
+		intr1 = mt76_rr(dev, MT_INT1_SOURCE_CSR);
+		intr1 &= dev->mt76.mmio.irqmask;
+		mt76_wr(dev, MT_INT1_SOURCE_CSR, intr1);
 	}
 
 	if (mtk_wed_device_active(wed)) {
 		mtk_wed_device_irq_set_mask(wed, 0);
 		intr = mtk_wed_device_irq_get(wed, dev->mt76.mmio.irqmask);
-		intr |= (intr1 & ~MT_INT_TX_RX_DONE_EXT);
+		if (is_mt7990(&dev->mt76) || !mtk_wed_device_active(wed_hif2))
+			intr |= intr1;
+		else
+			intr |= intr1 & ~MT_INT_TX_RX_DONE_EXT;
 	} else {
 		mt76_wr(dev, MT_INT_MASK_CSR, 0);
 		if (dev->hif2)

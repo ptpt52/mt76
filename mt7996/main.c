@@ -3276,7 +3276,8 @@ mt7996_sta_wed(struct mt7996_dev *dev, struct mt7996_sta_link *msta_link)
 {
 	if (dev->hif2 &&
 	    ((is_mt7996(&dev->mt76) && msta_link->wcid.phy_idx == MT_BAND2) ||
-	     (is_mt7992(&dev->mt76) && msta_link->wcid.phy_idx == MT_BAND1)))
+	     ((is_mt7992(&dev->mt76) || is_mt7990(&dev->mt76)) &&
+	      msta_link->wcid.phy_idx == MT_BAND1)))
 		return &dev->mt76.mmio.wed_hif2;
 
 	return &dev->mt76.mmio.wed;
@@ -3296,8 +3297,12 @@ mt7996_sta_flow_wed(struct mt7996_dev *dev, struct ieee80211_sta *sta,
 		return NULL;
 
 	wed = mt7996_sta_wed(dev, msta_link);
-	if (!mtk_wed_device_active(wed))
-		return NULL;
+	if (!mtk_wed_device_active(wed)) {
+		/* RX offload uses the primary WED even with host-only TX. */
+		wed = &dev->mt76.mmio.wed;
+		if (!mtk_wed_device_active(wed) || !mtk_wed_get_rx_capa(wed))
+			return NULL;
+	}
 
 	*wcid_idx = msta_link->wcid.idx;
 
