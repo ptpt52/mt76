@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: BSD-3-Clause-Clear
 ccflags-y += -Werror
 subdir-ccflags-y += -DCONFIG_MT76_LEDS
+
+ifdef CONFIG_NET_MEDIATEK_SOC_WED
+# The opt-in WED v3.1 ABI keeps wpdma_tx scalar and adds wpdma_tx1.
+ifneq ($(shell grep -lw supports_wed_v3_1 "$(srctree)/include/linux/soc/mediatek/mtk_wed.h"),)
+subdir-ccflags-y += -DMT76_WED_V3_1_OPT_IN
+endif
+endif
+
 obj-m := mt76.o
 obj-$(CONFIG_MT76_USB) += mt76-usb.o
 obj-$(CONFIG_MT76_SDIO) += mt76-sdio.o
