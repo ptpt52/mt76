@@ -1302,6 +1302,18 @@ static inline bool mt76_wed_is_v3_1(struct mtk_wed_device *wed)
 #endif
 }
 
+static inline int mt76_wed_device_dma_reset(struct mtk_wed_device *wed)
+{
+#ifdef CONFIG_NET_MEDIATEK_SOC_WED
+	/* Older providers reset synchronously without returning a status. */
+	return _Generic(mtk_wed_device_dma_reset(wed),
+			int: mtk_wed_device_dma_reset(wed),
+			default: (mtk_wed_device_dma_reset(wed), 0));
+#else
+	return 0;
+#endif
+}
+
 #ifdef CONFIG_NET_MEDIATEK_SOC_WED
 static inline void mt76_wed_set_wpdma_tx(struct mtk_wed_device *wed,
 					u32 tx0, u32 tx1)

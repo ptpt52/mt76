@@ -1014,12 +1014,12 @@ mt7996_wed_int_agent_disable(struct mt7996_dev *dev,
 		dev_warn(dev->mt76.dev, "WED interrupt agent still busy\n");
 }
 
-void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
+int mt7996_dma_reset(struct mt7996_dev *dev, bool force)
 {
 	struct mt76_phy *phy2 = dev->mt76.phys[MT_BAND1];
 	struct mt76_phy *phy3 = dev->mt76.phys[MT_BAND2];
 	u32 hif1_ofs = MT_WFDMA0_PCIE1(0) - MT_WFDMA0(0);
-	int i;
+	int i, ret = 0, err;
 
 	mt76_clear(dev, MT_WFDMA0_GLO_CFG,
 		   MT_WFDMA0_GLO_CFG_TX_DMA_EN |
@@ -1060,14 +1060,19 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
 	}
 
 	if (dev->hif2 && mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
-		mtk_wed_device_dma_reset(&dev->mt76.mmio.wed_hif2);
+		ret = mt76_wed_device_dma_reset(&dev->mt76.mmio.wed_hif2);
 
-	if (mtk_wed_device_active(&dev->mt76.mmio.wed))
-		mtk_wed_device_dma_reset(&dev->mt76.mmio.wed);
+	if (mtk_wed_device_active(&dev->mt76.mmio.wed)) {
+		err = mt76_wed_device_dma_reset(&dev->mt76.mmio.wed);
+		if (!ret)
+			ret = err;
+	}
 
 	mt76_npu_disable_irqs(&dev->mt76);
 	mt7996_dma_disable(dev, force);
 	mt76_wed_dma_reset(&dev->mt76);
+	if (ret)
+		return ret;
 
 	/* reset hw queues */
 	for (i = 0; i < __MT_TXQ_MAX; i++) {
@@ -1108,6 +1113,8 @@ void mt7996_dma_reset(struct mt7996_dev *dev, bool force)
 	}
 
 	mt7996_dma_enable(dev, !force);
+
+	return 0;
 }
 
 void mt7996_dma_cleanup(struct mt7996_dev *dev)
