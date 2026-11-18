@@ -1093,6 +1093,7 @@ void mt7996_link_sta_add_debugfs(struct ieee80211_hw *hw, struct ieee80211_vif *
 #endif
 int mt7996_mmio_wed_init(struct mt7996_dev *dev, void *pdev_ptr,
 			 bool hif2, int *irq);
+void mt7996_wed_stop(struct mt7996_dev *dev);
 u32 mt7996_wed_init_buf(void *ptr, dma_addr_t phys, int token_id);
 
 int mt7996_dma_rro_init(struct mt7996_dev *dev);

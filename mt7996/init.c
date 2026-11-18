@@ -1293,7 +1293,8 @@ int mt7996_global_wcid_init(struct mt7996_dev *dev)
 static void mt7996_stop_hardware(struct mt7996_dev *dev)
 {
 	cancel_work_sync(&dev->dump_work);
-	cancel_work_sync(&dev->reset_work);
+	cancel_delayed_work_sync(&dev->reset_work);
+	mt7996_wed_stop(dev);
 	mt7996_dma_rx_napi_disable(dev);
 	mt7996_mcu_exit(dev);
 	mt7996_tx_token_put(dev);
@@ -1861,7 +1862,7 @@ unregister:
 	mt7996_set_hw_init_done(dev, false);
 	cancel_work_sync(&dev->init_work);
 	cancel_work_sync(&dev->dump_work);
-	cancel_work_sync(&dev->reset_work);
+	cancel_delayed_work_sync(&dev->reset_work);
 	mt7996_for_each_phy(dev, phy)
 		mt7996_unregister_thermal(phy);
 	mt76_unregister_device(&dev->mt76);

@@ -2381,8 +2381,7 @@ void mt7996_tx_token_put(struct mt7996_dev *dev)
 	wake_up(&dev->mt76.tx_wait);
 }
 
-static void
-mt7996_wed_stop(struct mt7996_dev *dev)
+void mt7996_wed_stop(struct mt7996_dev *dev)
 {
 	if (mtk_wed_device_active(&dev->mt76.mmio.wed_hif2))
 		mtk_wed_device_stop(&dev->mt76.mmio.wed_hif2);
