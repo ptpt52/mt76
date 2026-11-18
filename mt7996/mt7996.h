@@ -1058,7 +1058,7 @@ int mt7996_eeprom_get_target_power(struct mt7996_dev *dev,
 s8 mt7996_eeprom_get_power_delta(struct mt7996_dev *dev, int band);
 bool mt7996_eeprom_has_background_radar(struct mt7996_dev *dev);
 int mt7996_dma_init(struct mt7996_dev *dev);
-void mt7996_dma_reset(struct mt7996_dev *dev, bool force);
+int mt7996_dma_reset(struct mt7996_dev *dev, bool force);
 void mt7996_dma_prefetch(struct mt7996_dev *dev);
 void mt7996_dma_rx_napi_disable(struct mt7996_dev *dev);
 void mt7996_dma_cleanup(struct mt7996_dev *dev);

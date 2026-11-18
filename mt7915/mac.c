@@ -1381,13 +1381,16 @@ mt7915_mac_restart(struct mt7915_dev *dev)
 	mt76_connac2_tx_token_put(&dev->mt76);
 	idr_init(&dev->mt76.token);
 
-	mt7915_dma_reset(dev, true);
+	ret = mt7915_dma_reset(dev, true);
 
 	mt76_for_each_q_rx(mdev, i) {
 		if (mdev->q_rx[i].ndesc) {
 			napi_enable(&dev->mt76.napi[i]);
 		}
 	}
+
+	if (ret)
+		goto out;
 
 	local_bh_disable();
 	mt76_for_each_q_rx(mdev, i) {
@@ -1462,16 +1465,20 @@ mt7915_mac_restart(struct mt7915_dev *dev)
 		ret = mt7915_mcu_get_chan_mib_info(phy2, true);
 
 out:
-	/* reset done */
-	clear_bit(MT76_RESET, &dev->mphy.state);
-	if (phy2)
-		clear_bit(MT76_RESET, &phy2->mt76->state);
+	/* Keep reset state until a recovery attempt succeeds. */
+	if (!ret) {
+		clear_bit(MT76_RESET, &dev->mphy.state);
+		if (phy2)
+			clear_bit(MT76_RESET, &phy2->mt76->state);
+	}
 
 	napi_enable(&dev->mt76.tx_napi);
 
-	local_bh_disable();
-	napi_schedule(&dev->mt76.tx_napi);
-	local_bh_enable();
+	if (!ret) {
+		local_bh_disable();
+		napi_schedule(&dev->mt76.tx_napi);
+		local_bh_enable();
+	}
 
 	mt76_worker_enable(&dev->mt76.tx_worker);
 
@@ -1486,7 +1493,7 @@ mt7915_mac_reset_cntdwn_iter(void *priv, u8 *mac, struct ieee80211_vif *vif)
 	mt76_cntdwn_reset(&mvif->cntdwn);
 }
 
-static void
+static bool
 mt7915_mac_full_reset(struct mt7915_dev *dev)
 {
 	struct mt7915_twt_flow *flow, *tmp;
@@ -1519,8 +1526,12 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
 			break;
 	}
 
-	if (i == 10)
-		dev_err(dev->mt76.dev, "chip full reset failed\n");
+	if (i == 10) {
+		dev_err(dev->mt76.dev, "chip full reset failed, leaving queues stopped\n");
+		dev->recovery.hw_full_reset = false;
+		mutex_unlock(&dev->mt76.mutex);
+		return false;
+	}
 
 	if (dev->rdd2_phy)
 		cfg80211_background_cac_abort(dev->rdd2_phy->mt76->hw->wiphy);
@@ -1566,6 +1577,8 @@ mt7915_mac_full_reset(struct mt7915_dev *dev)
 	ieee80211_restart_hw(mt76_hw(dev));
 	if (ext_phy)
 		ieee80211_restart_hw(ext_phy->hw);
+
+	return true;
 }
 
 static void
@@ -1590,7 +1603,7 @@ mt7915_mac_reset_sta_ps(struct mt7915_dev *dev)
 }
 
 static void
-mt7915_mac_reset_napi_enable(struct mt7915_dev *dev)
+mt7915_mac_reset_napi_enable(struct mt7915_dev *dev, bool schedule)
 {
 	int i;
 
@@ -1598,26 +1611,30 @@ mt7915_mac_reset_napi_enable(struct mt7915_dev *dev)
 		napi_enable(&dev->mt76.napi[i]);
 	}
 
-	local_bh_disable();
-	mt76_for_each_q_rx(&dev->mt76, i) {
-		napi_schedule(&dev->mt76.napi[i]);
-	}
-	local_bh_enable();
+	if (schedule) {
+		local_bh_disable();
+		mt76_for_each_q_rx(&dev->mt76, i)
+			napi_schedule(&dev->mt76.napi[i]);
+		local_bh_enable();
 
-	tasklet_schedule(&dev->mt76.irq_tasklet);
+		tasklet_schedule(&dev->mt76.irq_tasklet);
+	}
 
 	mt76_worker_enable(&dev->mt76.tx_worker);
 
 	napi_enable(&dev->mt76.tx_napi);
+	if (!schedule)
+		return;
+
 	local_bh_disable();
 	napi_schedule(&dev->mt76.tx_napi);
 	local_bh_enable();
 }
 
 static void
-mt7915_mac_reset_l1_abort(struct mt7915_dev *dev)
+mt7915_mac_reset_l1_abort(struct mt7915_dev *dev, bool dma_failed)
 {
-	mt7915_mac_reset_napi_enable(dev);
+	mt7915_mac_reset_napi_enable(dev, !dma_failed);
 	mutex_unlock(&dev->mt76.mutex);
 
 	spin_lock_bh(&dev->mt76.lock);
@@ -1643,7 +1660,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
 	struct mt7915_phy *phy2;
 	struct mt76_phy *ext_phy;
 	struct mt7915_dev *dev;
-	int i;
+	int i, ret = 0;
 
 	dev = container_of(work, struct mt7915_dev, reset_work);
 	ext_phy = dev->mt76.phys[MT_BAND1];
@@ -1660,7 +1677,10 @@ void mt7915_mac_reset_work(struct work_struct *work)
 		else
 			dev->recovery.wm_reset_count++;
 
-		mt7915_mac_full_reset(dev);
+		if (!mt7915_mac_full_reset(dev)) {
+			dev->recovery.restart = false;
+			return;
+		}
 
 		/* enable mcu irq */
 		mt7915_irq_enable(dev, MT_INT_MCU_CMD);
@@ -1706,7 +1726,12 @@ void mt7915_mac_reset_work(struct work_struct *work)
 	if (!mt7915_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE))
 		goto abort;
 
-	mt7915_dma_reset(dev, false);
+	ret = mt7915_dma_reset(dev, false);
+	if (ret) {
+		dev_err(dev->mt76.dev, "WED DMA reset failed: %d, retrying full recovery\n",
+			ret);
+		goto abort;
+	}
 
 	mt76_connac2_tx_token_put(&dev->mt76);
 	idr_init(&dev->mt76.token);
@@ -1729,7 +1754,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
 	if (phy2)
 		clear_bit(MT76_RESET, &phy2->mt76->state);
 
-	mt7915_mac_reset_napi_enable(dev);
+	mt7915_mac_reset_napi_enable(dev, true);
 
 	ieee80211_wake_queues(mt76_hw(dev));
 	if (ext_phy)
@@ -1749,7 +1774,7 @@ void mt7915_mac_reset_work(struct work_struct *work)
 	return;
 
 abort:
-	mt7915_mac_reset_l1_abort(dev);
+	mt7915_mac_reset_l1_abort(dev, ret != 0);
 }
 
 /* firmware coredump */
