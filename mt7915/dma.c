@@ -591,7 +591,11 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 {
 	struct mt76_phy *mphy_ext = dev->mt76.phys[MT_BAND1];
 	struct mtk_wed_device *wed = &dev->mt76.mmio.wed;
-	int i;
+	int i, ret = 0;
+
+	/* Quiesce external DMA before cleaning queues or resetting WFSYS. */
+	if (force && mtk_wed_device_active(wed))
+		mtk_wed_device_stop(wed);
 
 	/* clean up hw queues */
 	for (i = 0; i < ARRAY_SIZE(dev->mt76.phy.q_tx); i++) {
@@ -611,10 +615,12 @@ int mt7915_dma_reset(struct mt7915_dev *dev, bool force)
 		mt7915_wfsys_reset(dev);
 
 	if (mtk_wed_device_active(wed))
-		mtk_wed_device_dma_reset(wed);
+		ret = mt76_wed_device_dma_reset(wed);
 
 	mt7915_dma_disable(dev, force);
 	mt76_wed_dma_reset(&dev->mt76);
+	if (ret)
+		return ret;
 
 	/* reset hw queues */
 	for (i = 0; i < __MT_TXQ_MAX; i++) {

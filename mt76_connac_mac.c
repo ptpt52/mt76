@@ -1226,13 +1226,15 @@ void mt76_connac2_tx_token_put(struct mt76_dev *dev)
 		mt76_connac2_txwi_free(dev, txwi, NULL, NULL);
 		dev->token_count--;
 	}
-	spin_unlock_bh(&dev->token_lock);
 	idr_destroy(&dev->token);
+	dev->wed_token_count = 0;
+	spin_unlock_bh(&dev->token_lock);
 
 	for (id = 0; id < __MT_MAX_BAND; id++) {
 		struct mt76_phy *phy = dev->phys[id];
 		if (phy)
 			atomic_set(&phy->mgmt_tx_pending, 0);
 	}
+	wake_up(&dev->tx_wait);
 }
 EXPORT_SYMBOL_GPL(mt76_connac2_tx_token_put);

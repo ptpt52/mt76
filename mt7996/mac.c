@@ -2358,14 +2358,16 @@ void mt7996_tx_token_put(struct mt7996_dev *dev)
 		mt7996_txwi_free(dev, txwi, NULL, NULL, NULL);
 		dev->mt76.token_count--;
 	}
-	spin_unlock_bh(&dev->mt76.token_lock);
 	idr_destroy(&dev->mt76.token);
+	dev->mt76.wed_token_count = 0;
+	spin_unlock_bh(&dev->mt76.token_lock);
 
 	for (id = 0; id < __MT_MAX_BAND; id++) {
 		struct mt76_phy *phy = dev->mt76.phys[id];
 		if (phy)
 			atomic_set(&phy->mgmt_tx_pending, 0);
 	}
+	wake_up(&dev->mt76.tx_wait);
 }
 
 static void
@@ -2423,7 +2425,7 @@ mt7996_mac_restart(struct mt7996_dev *dev)
 	mt7996_tx_token_put(dev);
 	idr_init(&dev->mt76.token);
 
-	mt7996_dma_reset(dev, true);
+	ret = mt7996_dma_reset(dev, true);
 
 	mt76_for_each_q_rx(mdev, i) {
 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
@@ -2432,11 +2434,16 @@ mt7996_mac_restart(struct mt7996_dev *dev)
 
 		if (mdev->q_rx[i].ndesc) {
 			napi_enable(&dev->mt76.napi[i]);
+			if (ret)
+				continue;
 			local_bh_disable();
 			napi_schedule(&dev->mt76.napi[i]);
 			local_bh_enable();
 		}
 	}
+	if (ret)
+		goto out;
+
 	clear_bit(MT76_MCU_RESET, &dev->mphy.state);
 	clear_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
 
@@ -2521,13 +2528,16 @@ mt7996_mac_restart(struct mt7996_dev *dev)
 
 out:
 	/* reset done */
-	mt7996_for_each_phy(dev, phy)
-		clear_bit(MT76_RESET, &phy->mt76->state);
+	if (!ret)
+		mt7996_for_each_phy(dev, phy)
+			clear_bit(MT76_RESET, &phy->mt76->state);
 
 	napi_enable(&dev->mt76.tx_napi);
-	local_bh_disable();
-	napi_schedule(&dev->mt76.tx_napi);
-	local_bh_enable();
+	if (!ret) {
+		local_bh_disable();
+		napi_schedule(&dev->mt76.tx_napi);
+		local_bh_enable();
+	}
 
 	mt76_worker_enable(&dev->mt76.tx_worker);
 	return ret;
@@ -2639,8 +2649,13 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 			break;
 	}
 
-	if (i == 10)
-		dev_err(dev->mt76.dev, "chip full reset failed\n");
+	if (i == 10) {
+		dev_err(dev->mt76.dev, "chip full reset failed, leaving queues stopped\n");
+		dev->recovery.hw_full_reset = false;
+		dev->recovery.restart = false;
+		mutex_unlock(&dev->mt76.mutex);
+		return false;
+	}
 
 	if (dev->rdd2_phy)
 		cfg80211_background_cac_abort(dev->rdd2_phy->mt76->hw->wiphy);
@@ -2689,11 +2704,9 @@ mt7996_mac_full_reset(struct mt7996_dev *dev)
 		kfree(e);
 	}
 
-	if (i < 10) {
-		err = __mt7996_npu_hw_init(dev);
-		if (err)
-			dev_err(dev->mt76.dev, "NPU full reset init failed: %d\n", err);
-	}
+	err = __mt7996_npu_hw_init(dev);
+	if (err)
+		dev_err(dev->mt76.dev, "NPU full reset init failed: %d\n", err);
 
 	mt7996_global_wcid_init(dev);
 	dev->recovery.hw_full_reset = false;
@@ -2725,7 +2738,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
 	struct ieee80211_hw *hw;
 	struct mt7996_dev *dev;
 	struct mt7996_phy *phy;
-	int i;
+	int i, ret = 0;
 
 	dev = container_of(to_delayed_work(work), struct mt7996_dev, reset_work);
 	hw = mt76_hw(dev);
@@ -2803,7 +2816,9 @@ void mt7996_mac_reset_work(struct work_struct *work)
 	mt76_wr(dev, MT_MCU_INT_EVENT, MT_MCU_INT_EVENT_DMA_STOPPED);
 
 	if (mt7996_wait_reset_state(dev, MT_MCU_CMD_RESET_DONE)) {
-		mt7996_dma_reset(dev, false);
+		ret = mt7996_dma_reset(dev, false);
+		if (ret)
+			goto resume_napi;
 
 		mt7996_tx_token_put(dev);
 		idr_init(&dev->mt76.token);
@@ -2845,6 +2860,7 @@ void mt7996_mac_reset_work(struct work_struct *work)
 	mt7996_for_each_phy(dev, phy)
 		clear_bit(MT76_RESET, &phy->mt76->state);
 
+resume_napi:
 	mt76_for_each_q_rx(&dev->mt76, i) {
 		if (mtk_wed_device_active(&dev->mt76.mmio.wed) &&
 		    mt76_queue_is_wed_rro(&dev->mt76.q_rx[i]))
@@ -2858,16 +2874,29 @@ void mt7996_mac_reset_work(struct work_struct *work)
 			continue;
 
 		napi_enable(&dev->mt76.napi[i]);
+		if (ret)
+			continue;
 		local_bh_disable();
 		napi_schedule(&dev->mt76.napi[i]);
 		local_bh_enable();
 	}
 
-	tasklet_schedule(&dev->mt76.irq_tasklet);
+	if (!ret)
+		tasklet_schedule(&dev->mt76.irq_tasklet);
 
 	mt76_worker_enable(&dev->mt76.tx_worker);
 
 	napi_enable(&dev->mt76.tx_napi);
+	if (ret) {
+		mutex_unlock(&dev->mt76.mutex);
+		dev_err(dev->mt76.dev,
+			"WED DMA reset failed: %d, retrying full recovery\n", ret);
+		spin_lock_bh(&dev->mt76.lock);
+		mt7996_mac_full_reset_queue(dev);
+		spin_unlock_bh(&dev->mt76.lock);
+		return;
+	}
+
 	local_bh_disable();
 	napi_schedule(&dev->mt76.tx_napi);
 	local_bh_enable();
