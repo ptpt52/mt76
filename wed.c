@@ -107,7 +107,10 @@ int mt76_wed_offload_enable(struct mtk_wed_device *wed)
 	int ret;
 
 	spin_lock_bh(&dev->token_lock);
-	dev->token_size = wed->wlan.token_start;
+	/* Only shrink the host range when WED tokens are above it. */
+	if (wed->wlan.token_start > dev->token_start)
+		dev->token_size = min_t(u16, dev->token_size_limit,
+					wed->wlan.token_start - dev->token_start);
 	/* The caller may run in BH context. Retry after host tokens drain. */
 	ret = dev->wed_token_count ? -EBUSY : 0;
 	spin_unlock_bh(&dev->token_lock);
@@ -177,6 +180,13 @@ int mt76_wed_dma_setup(struct mt76_dev *dev, struct mt76_queue *q, bool reset)
 		mt76_dma_rx_fill(dev, q, false);
 		mtk_wed_device_ind_rx_ring_setup(q->wed, q->regs);
 		break;
+#ifdef mtk_wed_device_rro_3_1_rx_ring_setup
+	case MT76_WED_RRO_Q_RXDMAD_C:
+		q->flags &= ~MT_QFLAG_WED;
+		mt76_dma_queue_reset(dev, q, true);
+		mtk_wed_device_rro_3_1_rx_ring_setup(q->wed, q->regs);
+		break;
+#endif
 	default:
 		ret = -EINVAL;
 		break;
@@ -193,7 +203,7 @@ void mt76_wed_offload_disable(struct mtk_wed_device *wed)
 	struct mt76_dev *dev = mt76_wed_to_dev(wed);
 
 	spin_lock_bh(&dev->token_lock);
-	dev->token_size = dev->drv->token_size;
+	dev->token_size = dev->token_size_limit;
 	spin_unlock_bh(&dev->token_lock);
 }
 EXPORT_SYMBOL_GPL(mt76_wed_offload_disable);

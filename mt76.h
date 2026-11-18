@@ -159,6 +159,7 @@ enum mt76_rxq_id {
 	MT_RXQ_RRO_RXDMAD_C,
 	MT_RXQ_NPU0,
 	MT_RXQ_NPU1,
+	MT_RXQ_WED_RX_DATA,
 	__MT_RXQ_MAX
 };
 
@@ -1021,6 +1022,7 @@ struct mt76_dev {
 	u16 token_count;
 	u16 token_start;
 	u16 token_size;
+	u16 token_size_limit; /* host capacity before WED flow offload */
 
 	spinlock_t rx_token_lock;
 	struct idr rx_token;
@@ -1291,7 +1293,30 @@ void mt76_wed_dma_reset(struct mt76_dev *dev);
 int mt76_wed_net_setup_tc(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			  struct net_device *netdev, enum tc_setup_type type,
 			  void *type_data);
+static inline bool mt76_wed_is_v3_1(struct mtk_wed_device *wed)
+{
+#ifdef mtk_wed_device_rro_3_1_rx_ring_setup
+	return mtk_wed_device_is_v3_1(wed);
+#else
+	return false;
+#endif
+}
+
 #ifdef CONFIG_NET_MEDIATEK_SOC_WED
+static inline void mt76_wed_set_wpdma_tx(struct mtk_wed_device *wed,
+					u32 tx0, u32 tx1)
+{
+#ifdef MT76_WED_V3_1_OPT_IN
+	wed->wlan.wpdma_tx = tx0;
+	wed->wlan.wpdma_tx1 = tx1;
+#elif defined(mtk_wed_device_rro_3_1_rx_ring_setup)
+	wed->wlan.wpdma_tx[0] = tx0;
+	wed->wlan.wpdma_tx[1] = tx1;
+#else
+	wed->wlan.wpdma_tx = tx0;
+#endif
+}
+
 u32 mt76_wed_init_rx_buf(struct mtk_wed_device *wed, int size);
 int mt76_wed_flow_prio(struct mtk_wed_device *wed, u16 idx,
 		       const struct cfg80211_flow_info *info, int dscp,
