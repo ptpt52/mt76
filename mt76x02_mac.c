@@ -947,10 +947,12 @@ void mt76x02_tx_complete_skb(struct mt76_dev *mdev, struct mt76_queue_entry *e)
 		return;
 	}
 
-	mt76x02_mac_poll_tx_status(dev, false);
-
 	txwi_ptr = mt76_get_txwi_ptr(mdev, e->txwi);
 	txwi = (struct mt76x02_txwi *)txwi_ptr;
+
+	if (mt76_is_skb_pktid(txwi->pktid))
+		mt76x02_mac_poll_tx_status(dev, false);
+
 	trace_mac_txdone(mdev, txwi->wcid, txwi->pktid);
 
 	mt76_tx_complete_skb(mdev, e->wcid, e->skb);
