@@ -595,6 +595,7 @@ struct mt76_hw_cap {
 #define MT_DRV_KEEP_REPLAYED_STA	BIT(8)
 #define MT_DRV_TX_INFLIGHT_LIMIT	BIT(9)
 #define MT_DRV_RX_MGMT_PN_EARLY		BIT(10)
+#define MT_DRV_TX_NO_REREAD		BIT(11)
 
 /* tx_prepare_skb returns it for a frame that the driver does not send. The
  * queue frees the frame as for an error, and the TX burst goes on.
